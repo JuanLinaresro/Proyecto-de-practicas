@@ -1,0 +1,362 @@
+
+#Librerías utilizadas:
+# -os: para manejo de rutas y archivos
+# -sqlite3: base de datos SQLite
+# -re: para validación de correos electrónicos
+# -subprocess: para abrir aplicaciones externas
+# -tkinter: para la interfaz gráfica
+# -ttk y messagebox: para widgets avanzados y diálogos
+
+import os
+import sqlite3
+import re
+import subprocess
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+
+#   BASE DE DATOS
+
+# Nombre del archivo de la base de datos
+DB_FILENAME = "academia.db"
+# Ruta completa del archivo de la base de datos
+DB_PATH = os.path.join(os.path.dirname(__file__), DB_FILENAME)
+
+# Funcion para conectar a la base de datos
+# Devuelve la conexión y un cursor para ajecutar comandos SQL
+def conectar_bd():
+    """Conecta a la base de datos SQLite, creándola si no existe."""
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    return conn, conn.cursor()
+
+# Funcion para crear las tablas si aun no existen
+# Se ejecuta al inicio del programa
+def crear_tablas():
+    """Crea las tablas necesarias si no existen."""
+    conn, cursor = conectar_bd()
+
+# Tabla Alumno
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS Alumno (
+            id_alumno INTEGER PRIMARY KEY AUTOINCREMENT,
+            nombre TEXT NOT NULL,
+            correo TEXT UNIQUE NOT NULL
+        )
+    """)
+
+# Tabla Curso
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS Curso (
+            id_curso INTEGER PRIMARY KEY AUTOINCREMENT,
+            nombre TEXT NOT NULL,
+            descripcion TEXT
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+# Función para abrir la base de datos con DB Browser
+def abrir_db_browser():
+    """Crea la BD si no existe y la abre con DB Browser si está instalado."""
+    
+    # Crear BD si no existe
+    if not os.path.exists(DB_PATH):
+        conn, cursor = conectar_bd()
+        crear_tablas()
+        conn.close()
+
+    rutas = [
+        r"C:\Program Files\DB Browser for SQLite\DB Browser for SQLite.exe",
+        r"C:\Program Files (x86)\DB Browser for SQLite\DB Browser for SQLite.exe"
+    ]
+
+    try:
+        for ruta in rutas:
+            if os.path.exists(ruta):
+                subprocess.Popen([ruta, DB_PATH])
+                return
+
+        # Si no encuentra DB Browser, abrir con lo que Windows tenga asignado
+        os.startfile(DB_PATH)
+
+    except Exception as e:
+        messagebox.showerror("Error", f"No se pudo abrir DB Browser: {e}")
+
+#   Funcion para limpiar cualquier campo
+def limpiar_formulario(entries):
+    for entry in entries:
+        entry.delete(0, tk.END)
+
+#   Funcion para cargar datos en una tabla Treeview
+#   Treeview es un componente grafico que muestra informacion en forma de tabla
+def cargar_tabla(tabla, nombre_tabla):
+    tabla.delete(*tabla.get_children())
+    conn, cursor = conectar_bd()
+    cursor.execute(f"SELECT * FROM {nombre_tabla}")
+    for record in cursor.fetchall():
+        tabla.insert("", tk.END, values=record)
+    conn.close()
+
+
+#   ALUMNOS
+
+alumno_edit_id = None
+
+#   Guardar un alumno nuevo o actualizar uno existente
+#   Validar correo y evirtar duplicados
+def guardar_alumno():
+    global alumno_edit_id
+
+    nombre = entry_alumno_nombre.get().strip()
+    correo = entry_alumno_correo.get().strip()
+
+# Validacion basica
+    if not nombre or not correo:
+        messagebox.showwarning("Error", "Nombre y correo son obligatorios")
+        return
+
+# Validacion de formato de correo
+    if not re.match(r"[^@]+@[^@]+\.[^@]+", correo):
+        messagebox.showwarning("Error", "Correo no válido")
+        return
+
+    conn, cursor = conectar_bd()
+
+    try:
+        if alumno_edit_id is None: # Crear nuevo alumno
+            cursor.execute("INSERT INTO Alumno (nombre, correo) VALUES (?, ?)", (nombre, correo))
+        else: # Actualizar alumno existente
+            cursor.execute(
+                "UPDATE Alumno SET nombre=?, correo=? WHERE id_alumno=?",
+                (nombre, correo, alumno_edit_id)
+            )
+    except sqlite3.IntegrityError:
+        messagebox.showerror("Error", "El correo ya existe")
+        conn.close()
+        return
+
+    conn.commit()
+    conn.close()
+
+    limpiar_formulario([entry_alumno_nombre, entry_alumno_correo])
+    alumno_edit_id = None
+    btn_alumno_guardar.config(text="Guardar")
+    cargar_tabla(tabla_alumnos, "Alumno")
+
+# Cargar los datos del alumno seleccionado en el formulario
+def editar_alumno():
+    global alumno_edit_id
+    seleccion = tabla_alumnos.selection()
+
+    if not seleccion:
+        messagebox.showwarning("Error", "Seleccione un alumno")
+        return
+
+    item = seleccion[0]
+    id_al, nombre, correo = tabla_alumnos.item(item, "values")
+    alumno_edit_id = id_al
+
+# Cargar datos en el campo
+    entry_alumno_nombre.delete(0, tk.END)
+    entry_alumno_nombre.insert(0, nombre)
+
+    entry_alumno_correo.delete(0, tk.END)
+    entry_alumno_correo.insert(0, correo)
+
+    btn_alumno_guardar.config(text="Actualizar")
+
+# Eliminar uno o varios alumnos seleccionados
+def borrar_alumno():
+    seleccion = tabla_alumnos.selection()
+    if not seleccion:
+        messagebox.showwarning("Error", "Seleccione un alumno")
+        return
+
+    if not messagebox.askyesno("Confirmar", "¿Eliminar alumno(s)?"):
+        return
+
+    conn, cursor = conectar_bd()
+    for item in seleccion:
+        id_al = tabla_alumnos.item(item)["values"][0]
+        cursor.execute("DELETE FROM Alumno WHERE id_alumno=?", (id_al,))
+    conn.commit()
+    conn.close()
+
+    cargar_tabla(tabla_alumnos, "Alumno")
+
+
+#   CURSOS
+
+curso_edit_id = None
+
+# Guardar o actualizar un curso
+def guardar_curso():
+    global curso_edit_id
+
+    nombre = entry_curso_nombre.get().strip()
+    descripcion = entry_curso_descripcion.get().strip()
+
+    if not nombre:
+        messagebox.showwarning("Error", "El nombre del curso es obligatorio")
+        return
+
+    conn, cursor = conectar_bd()
+
+    if curso_edit_id is None:
+        cursor.execute(
+            "INSERT INTO Curso (nombre, descripcion) VALUES (?, ?)",
+            (nombre, descripcion)
+        )
+    else:
+        cursor.execute(
+            "UPDATE Curso SET nombre=?, descripcion=? WHERE id_curso=?",
+            (nombre, descripcion, curso_edit_id)
+        )
+
+    conn.commit()
+    conn.close()
+
+    limpiar_formulario([entry_curso_nombre, entry_curso_descripcion])
+    curso_edit_id = None
+    btn_curso_guardar.config(text="Guardar")
+    cargar_tabla(tabla_cursos, "Curso")
+
+# Cargar datos del curso seleccionado
+def editar_curso():
+    global curso_edit_id
+    seleccion = tabla_cursos.selection()
+
+    if not seleccion:
+        messagebox.showwarning("Error", "Seleccione un curso")
+        return
+
+    item = seleccion[0]
+    id_c, nombre, descripcion = tabla_cursos.item(item, "values")
+    curso_edit_id = id_c
+
+# Rellenar curso seleccionado
+    entry_curso_nombre.delete(0, tk.END)
+    entry_curso_nombre.insert(0, nombre)
+
+    entry_curso_descripcion.delete(0, tk.END)
+    entry_curso_descripcion.insert(0, descripcion or "")
+
+    btn_curso_guardar.config(text="Actualizar")
+
+def borrar_curso():
+    seleccion = tabla_cursos.selection()
+
+    if not seleccion:
+        messagebox.showwarning("Error", "Seleccione un curso")
+        return
+
+    if not messagebox.askyesno("Confirmar", "¿Eliminar curso(s)?"):
+        return
+
+    conn, cursor = conectar_bd()
+    for item in seleccion:
+        id_c = tabla_cursos.item(item)["values"][0]
+        cursor.execute("DELETE FROM Curso WHERE id_curso=?", (id_c,))
+    conn.commit()
+    conn.close()
+
+    cargar_tabla(tabla_cursos, "Curso")
+
+
+#   VENTANAS SECUNDARIAS
+
+# Ventana para gestionar alumnos
+def ventana_alumnos():
+    win = tk.Toplevel(root)
+    win.title("Gestión de Alumnos")
+    win.geometry("650x420")
+
+    global entry_alumno_nombre, entry_alumno_correo, tabla_alumnos, btn_alumno_guardar
+
+    frame = tk.LabelFrame(win, text="Alumnos", padx=10, pady=10)
+    frame.pack(padx=10, pady=10, fill="x")
+
+# Campos de entrada
+    tk.Label(frame, text="Nombre:").grid(row=0, column=0)
+    entry_alumno_nombre = tk.Entry(frame, width=35)
+    entry_alumno_nombre.grid(row=0, column=1)
+
+    tk.Label(frame, text="Email:").grid(row=1, column=0)
+    entry_alumno_correo = tk.Entry(frame, width=35)
+    entry_alumno_correo.grid(row=1, column=1)
+
+# Botones
+    btn_alumno_guardar = tk.Button(frame, text="Guardar", width=12, command=guardar_alumno)
+    btn_alumno_guardar.grid(row=2, column=0, pady=8)
+
+    tk.Button(frame, text="Editar seleccionado", width=16, command=editar_alumno).grid(row=2, column=1, sticky="w")
+    tk.Button(frame, text="Borrar seleccionado", width=16, command=borrar_alumno).grid(row=2, column=1, sticky="e")
+    tk.Button(frame, text="Limpiar", width=12,
+              command=lambda: limpiar_formulario([entry_alumno_nombre, entry_alumno_correo])).grid(row=2, column=2)
+
+# Tabla de alumnos
+    tabla_alumnos = ttk.Treeview(win, columns=("ID", "Nombre", "Email"), show="headings")
+    for col in ("ID", "Nombre", "Email"):
+        tabla_alumnos.heading(col, text=col)
+    tabla_alumnos.pack(padx=10, pady=5, fill="both", expand=True)
+
+    cargar_tabla(tabla_alumnos, "Alumno")
+
+# Ventana para gestionar cursos
+def ventana_cursos():
+    win = tk.Toplevel(root)
+    win.title("Gestión de Cursos")
+    win.geometry("650x420")
+
+    global entry_curso_nombre, entry_curso_descripcion, tabla_cursos, btn_curso_guardar
+
+    frame = tk.LabelFrame(win, text="Cursos", padx=10, pady=10)
+    frame.pack(padx=10, pady=10, fill="x")
+
+# Campos de entrada
+    tk.Label(frame, text="Nombre:").grid(row=0, column=0)
+    entry_curso_nombre = tk.Entry(frame, width=35)
+    entry_curso_nombre.grid(row=0, column=1)
+
+    tk.Label(frame, text="Descripción:").grid(row=1, column=0)
+    entry_curso_descripcion = tk.Entry(frame, width=35)
+    entry_curso_descripcion.grid(row=1, column=1)
+
+# Botones
+    btn_curso_guardar = tk.Button(frame, text="Guardar", width=12, command=guardar_curso)
+    btn_curso_guardar.grid(row=2, column=0, pady=8)
+
+    tk.Button(frame, text="Editar seleccionado", width=16, command=editar_curso).grid(row=2, column=1, sticky="w")
+    tk.Button(frame, text="Borrar seleccionado", width=16, command=borrar_curso).grid(row=2, column=1, sticky="e")
+    tk.Button(frame, text="Limpiar", width=12,
+              command=lambda: limpiar_formulario([entry_curso_nombre, entry_curso_descripcion])).grid(row=2, column=2)
+
+# Tabla de cursos
+    tabla_cursos = ttk.Treeview(win, columns=("ID", "Nombre", "Descripción"), show="headings")
+    for col in ("ID", "Nombre", "Descripción"):
+        tabla_cursos.heading(col, text=col)
+    tabla_cursos.pack(padx=10, pady=5, fill="both", expand=True)
+
+    cargar_tabla(tabla_cursos, "Curso")
+
+#   VENTANA PRINCIPAL
+
+# Crear tablas al iniciar
+crear_tablas()
+
+# Ventana principal
+root = tk.Tk()
+root.title("Academia")
+root.geometry("420x260")
+
+# Titulo principal
+tk.Label(root, text="Academia CodeArts Solutions", font=("Arial", 16)).pack(pady=12)
+
+# Botones principales
+tk.Button(root, text="Gestión de Alumnos", width=25, command=ventana_alumnos).pack(pady=6)
+tk.Button(root, text="Gestión de Cursos", width=25, command=ventana_cursos).pack(pady=6)
+tk.Button(root, text="DB Browser", width=25, command=abrir_db_browser).pack(pady=6)
+
+# Iniciar la aplicación
+root.mainloop()
